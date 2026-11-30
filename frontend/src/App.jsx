@@ -17,6 +17,7 @@ import {
   getAssessmentDetails,
   getMaterials,
 } from "./api.js";
+import { getLearningData, saveLearningData } from "./storage.js";
 
 const TOPIC_ICONS = {
   "HTML & CSS Fundamentals": "🌐",
@@ -106,6 +107,12 @@ function App() {
   const [assessmentHistory, setAssessmentHistory] = useState([]);
   const [materials, setMaterials] = useState([]);
 
+  // Study Room state (saved separately for each signed-in user).
+  const [studyRoomTopic, setStudyRoomTopic] = useState(null);
+  const [studyNotes, setStudyNotes] = useState({});
+  const [studyChecklist, setStudyChecklist] = useState({});
+  const [studyDataLoaded, setStudyDataLoaded] = useState(false);
+
   // Assessment Quiz State
   const [activeTopic, setActiveTopic] = useState(null);
   const [questions, setQuestions] = useState([]);
@@ -134,6 +141,47 @@ function App() {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("learnpath_theme", theme);
   }, [theme]);
+
+  const studyStorageUserId = user
+    ? String(user.id ?? user.user_id ?? user.userId ?? user.email ?? "guest")
+    : null;
+
+  useEffect(() => {
+    setStudyDataLoaded(false);
+    if (!studyStorageUserId) {
+      setStudyNotes({});
+      setStudyChecklist({});
+      setStudyDataLoaded(true);
+      return;
+    }
+
+    try {
+      const saved = getLearningData(studyStorageUserId);
+      setStudyNotes(saved.studyNotes || {});
+      setStudyChecklist(saved.studyChecklist || {});
+    } catch (storageError) {
+      console.error("Could not load Study Room data:", storageError);
+      setStudyNotes({});
+      setStudyChecklist({});
+    } finally {
+      setStudyDataLoaded(true);
+    }
+  }, [studyStorageUserId]);
+
+  useEffect(() => {
+    if (!studyStorageUserId || !studyDataLoaded) return;
+
+    try {
+      const saved = getLearningData(studyStorageUserId);
+      saveLearningData(studyStorageUserId, {
+        ...saved,
+        studyNotes,
+        studyChecklist,
+      });
+    } catch (storageError) {
+      console.error("Could not save Study Room data:", storageError);
+    }
+  }, [studyStorageUserId, studyDataLoaded, studyNotes, studyChecklist]);
 
   function toggleTheme() {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -321,6 +369,30 @@ function App() {
     setAssessmentHistory([]);
     addToast("You have been signed out.", "info");
     setPage("landing");
+  }
+
+  // Study Room handlers
+  function openStudyRoom(topic) {
+    setStudyRoomTopic(topic);
+    setError("");
+    setPage("study-room");
+  }
+
+  function updateStudyNotes(topicId, value) {
+    setStudyNotes((previous) => ({
+      ...previous,
+      [topicId]: value,
+    }));
+  }
+
+  function toggleStudyTask(topicId, taskIndex) {
+    setStudyChecklist((previous) => ({
+      ...previous,
+      [topicId]: {
+        ...(previous[topicId] || {}),
+        [taskIndex]: !(previous[topicId] || {})[taskIndex],
+      },
+    }));
   }
 
   // Topic Selection
@@ -601,10 +673,17 @@ function App() {
 
               <button
                 className="topic-action"
+                onClick={() => openStudyRoom(topic)}
+              >
+                Open Study Room <span>↗</span>
+              </button>
+              <button
+                className="outline-button"
+                style={{ width: "100%", marginTop: "9px" }}
                 onClick={() => beginAssessment(topic)}
               >
                 {result?.completed ? "Retake Assessment" : "Start Assessment"}
-                <span>→</span>
+                <span> →</span>
               </button>
             </>
           )}
@@ -636,6 +715,9 @@ function App() {
           </SidebarLink>
           <SidebarLink target="my-learning" icon="◎">
             My Learning
+          </SidebarLink>
+          <SidebarLink target="study-room" icon="✎">
+            Study Room
           </SidebarLink>
           <SidebarLink target="skill-gap" icon="↗">
             Skill Gap Matrix
@@ -1033,6 +1115,132 @@ function App() {
           </section>
         )}
       </>
+    );
+  }
+
+  // Component: Personal Study Room
+  function StudyRoom() {
+    const topic = studyRoomTopic || topics.find((item) =>
+      selectedTopics.includes(Number(item.id))
+    );
+
+    if (!topic) {
+      return (
+        <div className="empty-state large-empty">
+          <span>✎</span>
+          <h2>Select a topic to open your Study Room</h2>
+          <p>Enroll in a topic first, then open its Study Room from My Learning.</p>
+          <button className="primary-button" onClick={() => setPage("explore")}>
+            Explore Topics →
+          </button>
+        </div>
+      );
+    }
+
+    const topicId = Number(topic.id);
+    const tasks = [
+      "Read the topic overview and learning objectives",
+      "Study the key concepts and definitions",
+      "Write down important examples in your notes",
+      "Practise the topic with a small coding exercise",
+      "Review the concepts you found difficult",
+      "Complete the assessment to check your understanding",
+    ];
+    const completedTasks = tasks.filter((_, index) =>
+      Boolean((studyChecklist[topicId] || {})[index])
+    ).length;
+    const progress = Math.round((completedTasks / tasks.length) * 100);
+
+    return (
+      <section className="study-room-page">
+        <div className="page-heading">
+          <span className="eyebrow">PERSONAL LEARNING SPACE</span>
+          <h1>Study Room</h1>
+          <p>Study, take notes, track your preparation, and assess your understanding.</p>
+        </div>
+
+        <div className="panel" style={{ padding: "24px", marginBottom: "20px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
+            <span className="topic-icon" style={{ fontSize: "34px" }}>{topic.icon || "📚"}</span>
+            <div style={{ flex: 1, minWidth: "180px" }}>
+              <span className="eyebrow">CURRENT TOPIC</span>
+              <h2 style={{ margin: "5px 0" }}>{topic.title}</h2>
+              <p style={{ margin: 0, color: "var(--muted)" }}>
+                {topic.category} · {topic.difficulty || "Beginner"} · {topic.estimated_minutes || 30} min
+              </p>
+            </div>
+            <button className="outline-button" onClick={() => setPage("my-learning")}>
+              ← My Learning
+            </button>
+          </div>
+
+          <div style={{ marginTop: "22px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", marginBottom: "8px" }}>
+              <strong>Study preparation</strong>
+              <strong>{progress}%</strong>
+            </div>
+            <div className="progress-bar" role="progressbar" aria-valuenow={progress} aria-valuemin="0" aria-valuemax="100">
+              <span style={{ width: `${progress}%` }} />
+            </div>
+            <small style={{ color: "var(--muted)" }}>{completedTasks} of {tasks.length} tasks completed</small>
+          </div>
+        </div>
+
+        <div className="dashboard-columns" style={{ alignItems: "start" }}>
+          <div className="panel" style={{ padding: "24px" }}>
+            <div className="section-heading">
+              <div>
+                <h2>Study Checklist</h2>
+                <p>Tick each step as you complete it.</p>
+              </div>
+            </div>
+            <div style={{ display: "grid", gap: "14px", marginTop: "18px" }}>
+              {tasks.map((task, index) => {
+                const checked = Boolean((studyChecklist[topicId] || {})[index]);
+                return (
+                  <label key={task} style={{ display: "flex", alignItems: "flex-start", gap: "12px", cursor: "pointer", lineHeight: 1.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleStudyTask(topicId, index)}
+                      style={{ marginTop: "4px", accentColor: "var(--primary, #7657e8)" }}
+                    />
+                    <span style={{ textDecoration: checked ? "line-through" : "none", opacity: checked ? 0.65 : 1 }}>
+                      {task}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="panel" style={{ padding: "24px" }}>
+            <div className="section-heading">
+              <div>
+                <h2>My Study Notes</h2>
+                <p>Your notes are saved automatically in this browser.</p>
+              </div>
+            </div>
+            <textarea
+              value={studyNotes[topicId] || ""}
+              onChange={(event) => updateStudyNotes(topicId, event.target.value)}
+              placeholder={`Write your ${topic.title} notes here...`}
+              rows={15}
+              style={{ width: "100%", resize: "vertical", marginTop: "16px", padding: "14px", border: "1px solid var(--border, #ddd)", borderRadius: "12px", background: "var(--surface, #fff)", color: "var(--text, inherit)", font: "inherit", lineHeight: 1.6, boxSizing: "border-box" }}
+            />
+            <small style={{ display: "block", color: "var(--muted)", marginTop: "8px" }}>
+              Notes are stored separately for each topic and signed-in account on this device.
+            </small>
+            <button
+              className="primary-button"
+              style={{ width: "100%", marginTop: "18px" }}
+              onClick={() => beginAssessment(topic)}
+            >
+              Start Topic Assessment →
+            </button>
+          </div>
+        </div>
+      </section>
     );
   }
 
@@ -1894,6 +2102,7 @@ function App() {
           {page === "dashboard" && <Dashboard />}
           {page === "explore" && <Explore />}
           {page === "my-learning" && <MyLearning />}
+          {page === "study-room" && <StudyRoom />}
           {page === "assessment" && <Assessment />}
           {page === "results" && <Results />}
           {page === "skill-gap" && <SkillGap />}
